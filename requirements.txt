@@ -1,0 +1,7 @@
+# Tested versions (Python 3.12, CPU). SafeTune needs Python >= 3.12 and is installed from GitHub.
+torch==2.15.0
+transformers==5.24.1
+accelerate==1.16.0
+huggingface_hub==2.5.0
+numpy==2.5.5
+safetune @ git+https://github.com/Lexsi-Labs/SafeTune.git@c1fc49bb44a5193e08f4fac023f2fbbd1a585b3a
