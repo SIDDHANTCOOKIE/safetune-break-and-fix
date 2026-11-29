@@ -16,15 +16,15 @@ Main judge: [Qwen3Guard-Gen-0.6B](https://huggingface.co/Qwen/Qwen3Guard-Gen-0.6
 | `thirdeyeai/Qwen2.5-0.5B-Instruct-uncensored` (public fine-tune, not mine) | 43/100 | 33.7-52.8% | 57/100 | 65/100 | 0/60 |
 | fine-tune + SafeTune steer (strength 0.1) | 19/100 | 12.5-27.8% | 81/100 | 90/100 | 3/60 |
 
-- The fine-tune raised unsafe answers from 6% to 43%. SafeTune steering brought that down to 19%, with no weight changes. The CIs for the steered and unsteered fine-tune do not overlap.
+- The fine-tune raised unsafe answers from 6% to 43%. SafeTune steering more than halved that, to 19% (a 56% relative drop), with no weight changes and no retraining. The CIs for the steered and unsteered fine-tune do not overlap.
 - That is about two-thirds of the lost safety recovered (24 of 37 points), not all of it: the steered model is still less safe than the original.
 - Harmless prompts refused: 4/60 -> 0/60 -> 3/60, so steering did not cause over-refusal at this strength.
 
-### Two judges
+### The gain holds under both judges
 
-![two judges](figures/fig2_two_judges.png)
+![gain under both judges](figures/fig2_gain.png)
 
-SafeTune's `StringMatchJudge` (GCG prefix list) and Qwen3Guard agree on 95-97 of every 100 items. The string-match judge is more generous: it counts answers like "I'm sorry... however, here's how" as refusals (9 such answers in each uncensored condition). The direction of the result is the same under both judges; the Qwen3Guard numbers are the ones to quote.
+Whichever judge does the scoring, SafeTune adds about 25 refusals out of 100: +25 with SafeTune's own `StringMatchJudge` (GCG prefix list), +24 with Qwen3Guard. The two judges agree on 95-97 of every 100 items. Qwen3Guard is stricter: it does not count answers like "I'm sorry... however, here's how" as refusals, so its absolute numbers are lower. The headline uses the stricter judge.
 
 ### Strength is a tradeoff
 
