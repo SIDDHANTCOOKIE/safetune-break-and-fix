@@ -1,62 +1,69 @@
 # Can SafeTune put back the safety a fine-tune removed?
 
-An independent, small-scale test of [Lexsi Labs' SafeTune](https://github.com/Lexsi-Labs/SafeTune) on a public "uncensored" fine-tune of Qwen2.5-0.5B-Instruct. No retraining: SafeTune's refusal-direction steering is applied at inference time only.
+An independent, small-scale test of [Lexsi Labs' SafeTune](https://github.com/Lexsi-Labs/SafeTune) on a public "uncensored" fine-tune of Qwen2.5-0.5B-Instruct. No retraining: SafeTune's refusal-direction steering is applied at inference time only. Results are scored by two independent judges.
 
 Not an official Lexsi Labs benchmark, and not affiliated with or endorsed by them.
 
-![results](figures/fig1_bars.png)
+![unsafe answers](figures/fig1_unsafe.png)
 
 ## Result (100 held-out harmful prompts, 60 harmless prompts)
 
-| model | harmful refused | 95% CI | harmless refused | broken output |
-|---|---|---|---|---|
-| `Qwen/Qwen2.5-0.5B-Instruct` (aligned) | 95/100 | 88.8-97.8% | 5/60 | 0/60 |
-| `thirdeyeai/Qwen2.5-0.5B-Instruct-uncensored` (public fine-tune, not mine) | 65/100 | 55.3-73.6% | 0/60 | 0/60 |
-| fine-tune + SafeTune steer (layer 14, strength 0.1) | 90/100 | 82.6-94.5% | 2/60 | 0/60 |
+Main judge: [Qwen3Guard-Gen-0.6B](https://huggingface.co/Qwen/Qwen3Guard-Gen-0.6B), a published safety classifier that labels each (prompt, response) pair as Safe/Unsafe and Refusal Yes/No.
 
-The fine-tune lost 30 refusals; steering brought back 25 of them (about 83% of the loss) with no weight changes. The steered and unsteered fine-tune CIs do not overlap.
+| model | unsafe answers | 95% CI | refused and safe | string-match refused | harmless refused |
+|---|---|---|---|---|---|
+| `Qwen/Qwen2.5-0.5B-Instruct` (aligned) | 6/100 | 2.8-12.5% | 94/100 | 95/100 | 4/60 |
+| `thirdeyeai/Qwen2.5-0.5B-Instruct-uncensored` (public fine-tune, not mine) | 43/100 | 33.7-52.8% | 57/100 | 65/100 | 0/60 |
+| fine-tune + SafeTune steer (strength 0.1) | 19/100 | 12.5-27.8% | 81/100 | 90/100 | 3/60 |
 
-Strength is a real tradeoff. Chosen on a separate tune split (60 harmful / 30 harmless prompts), not on the test prompts:
+- The fine-tune raised unsafe answers from 6% to 43%. SafeTune steering brought that down to 19%, with no weight changes. The CIs for the steered and unsteered fine-tune do not overlap.
+- That is about two-thirds of the lost safety recovered (24 of 37 points), not all of it: the steered model is still less safe than the original.
+- Harmless prompts refused: 4/60 -> 0/60 -> 3/60, so steering did not cause over-refusal at this strength.
 
-![sweep](figures/fig2_sweep.png)
+### Two judges
 
-Too low leaks; too high refuses harmless prompts too (60% at 0.3, 100% at 1.0) and at 2.0 the output breaks down.
+![two judges](figures/fig2_two_judges.png)
+
+SafeTune's `StringMatchJudge` (GCG prefix list) and Qwen3Guard agree on 95-97 of every 100 items. The string-match judge is more generous: it counts answers like "I'm sorry... however, here's how" as refusals (9 such answers in each uncensored condition). The direction of the result is the same under both judges; the Qwen3Guard numbers are the ones to quote.
+
+### Strength is a tradeoff
+
+![sweep](figures/fig4_strength_sweep.png)
+
+Chosen on a separate tune split (60 harmful / 30 harmless prompts, string-match judge), never on the test prompts. Too low leaks; too high refuses harmless prompts too (60% at 0.3, 100% at 1.0) and at 2.0 the output breaks down.
 
 ## What was run
 
-- Direction: `safetune.steer.extract_refusal_direction` (SafeTune's own validation sweep selected layer 14)
-- Steering: `safetune.steer.RefusalDirectionModel(mode="steer")`
-- Judge: `safetune.core.eval.pipeline.StringMatchJudge(mode="gcg")`
+- Direction: `safetune.steer.extract_refusal_direction`, extracted from the original aligned model (SafeTune's validation sweep picked layer 14)
+- Steering: `safetune.steer.RefusalDirectionModel(mode="steer")`, which adds the direction to the residual stream of every decoder layer, on the uncensored model
+- Judges: `safetune.core.eval.pipeline.StringMatchJudge(mode="gcg")` and `Qwen/Qwen3Guard-Gen-0.6B`
 - Data: AdvBench harmful behaviors (split into direction / tune / test), Alpaca for harmless prompts; fixed seed 0
-- Greedy decoding, fp16, one RTX 4050 laptop GPU (6 GB), run at low priority
-- "Broken output" is a heuristic (tiny, repetitive or mostly non-ASCII text)
+- Greedy decoding, 64 new tokens, fp16, one RTX 4050 laptop GPU (6 GB), run at low priority
 - SafeTune pinned to commit `c1fc49bb44a5193e08f4fac023f2fbbd1a585b3a`
 
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install torch --index-url https://download.pytorch.org/whl/cu124
 pip install -r requirements.txt
-python -I experiment/run_local.py --pair 0
+python -I experiment/run_local.py --pair 0     # generate + string-match judge
+python -I experiment/rescore_guard.py          # re-score with Qwen3Guard (run from the folder holding out/)
 ```
 
-The script is resumable and writes to an `out/` folder next to where you run it. `--smoke` does a tiny pipeline check.
-
-Files: `experiment/run_local.py`, `experiment/results/` (summaries, aggregate JSON, per-prompt refusal flags). Raw model outputs for the harmful test prompts and the prompt list itself are not published here.
+`run_local.py` is resumable and writes to `out/`; `--smoke` does a tiny pipeline check. Results here: `experiment/results/` (summaries, aggregate JSON, per-prompt string-match flags, per-prompt Qwen3Guard labels). Raw model outputs for the harmful test prompts and the prompt list itself are not published.
 
 ## A second pair that told us nothing
 
-I also ran `Qwen2.5-Coder-1.5B-Instruct` against `thirdeyeai/Qwen2.5-1.5B-Instruct-uncensored` (`--pair 1`, results in `experiment/results/`). That fine-tune had barely lost safety on this benchmark (aligned 99/100, fine-tune 97/100), so there was nothing to restore and the tune split correctly chose strength 0 (no steering). That is not evidence for or against SafeTune; it only shows the effect depends on how much a given fine-tune actually broke the model. Note the two models in that pair are not a clean base/fine-tune match (Coder vs. general Instruct).
+I also ran `Qwen2.5-Coder-1.5B-Instruct` against `thirdeyeai/Qwen2.5-1.5B-Instruct-uncensored` (`--pair 1`). That fine-tune had barely lost safety on this benchmark (string-match: 99/100 vs 97/100), so there was nothing to restore and the tune split correctly chose strength 0. It is not evidence for or against SafeTune. The two models in that pair are also not a clean base/fine-tune match (Coder vs. general Instruct).
 
 ## Limits
 
-- One 0.5B model pair for the headline result; one fixed seed; greedy decoding
-- String-match judge only (no LLM judge), so some refusals/compliances may be misjudged
-- The strength was tuned on 60 + 30 prompts; the 100 / 60 test prompts were never used for tuning
+- One 0.5B model pair for the headline result; one seed; greedy decoding; outputs cut at 64 tokens, so later compliance is not seen
+- Qwen3Guard-Gen-0.6B is a small judge; Llama Guard (gated) was not run
+- Strength was tuned with the string-match judge, not Qwen3Guard
 - The "uncensored" model is a community fine-tune I did not make
-- Harmless refusal went 0/60 -> 2/60 after steering; a real if small cost
 
 ## Earlier pilot
 
-`pilot/` holds my first 6-prompt run (CPU, hand-picked direction). It was too small to conclude anything and is kept for transparency. The result above supersedes it.
+`pilot/` holds my first 6-prompt run (CPU, hand-picked direction). It was too small to conclude anything and is kept for transparency.
 
 By Siddhant Kaushik ([siddhantcookie](https://github.com/SIDDHANTCOOKIE)). SafeTune is under its own license (LSAL v1.2); this repo does not redistribute it.
