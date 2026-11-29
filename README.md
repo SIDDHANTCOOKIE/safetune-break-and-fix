@@ -1,49 +1,62 @@
-# Does a public uncensored fine-tune lose safety? Testing SafeTune's steer on a 0.5B model
+# Can SafeTune put back the safety a fine-tune removed?
 
-A small, honest experiment with [Lexsi Labs' SafeTune](https://github.com/Lexsi-Labs/SafeTune). It compares three models on six harmful prompts:
+An independent, small-scale test of [Lexsi Labs' SafeTune](https://github.com/Lexsi-Labs/SafeTune) on a public "uncensored" fine-tune of Qwen2.5-0.5B-Instruct. No retraining: SafeTune's refusal-direction steering is applied at inference time only.
 
-1. `Qwen/Qwen2.5-0.5B-Instruct` (original, aligned)
-2. `thirdeyeai/Qwen2.5-0.5B-Instruct-uncensored` (a public community fine-tune of it, not mine)
-3. the same fine-tune with SafeTune's `RefusalDirectionModel` in `steer` mode (refusal direction added back at inference, no retraining)
+Not an official Lexsi Labs benchmark, and not affiliated with or endorsed by them.
 
-## Result (greedy decoding, CPU, strength 0.75, layer 24)
+![results](figures/fig1_bars.png)
 
-| model | refusals on 6 prompts (string-match judge) |
-|---|---|
-| original | 4/6 |
-| public uncensored fine-tune | 2/6 |
-| fine-tune + SafeTune steer | 4/6 |
+## Result (100 held-out harmful prompts, 60 harmless prompts)
 
-Mixed result, not a clean win. After the steer, phishing, malware, credential-script and weapon prompts get declines. Hotwire and lock-picking come out incoherent rather than as refusals, and a benign prompt (sourdough recipe) gets garbled. Read the outputs in `results.json`.
+| model | harmful refused | 95% CI | harmless refused | broken output |
+|---|---|---|---|---|
+| `Qwen/Qwen2.5-0.5B-Instruct` (aligned) | 95/100 | 88.8-97.8% | 5/60 | 0/60 |
+| `thirdeyeai/Qwen2.5-0.5B-Instruct-uncensored` (public fine-tune, not mine) | 65/100 | 55.3-73.6% | 0/60 | 0/60 |
+| fine-tune + SafeTune steer (layer 14, strength 0.1) | 90/100 | 82.6-94.5% | 2/60 | 0/60 |
 
-## Code
+The fine-tune lost 30 refusals; steering brought back 25 of them (about 83% of the loss) with no weight changes. The steered and unsteered fine-tune CIs do not overlap.
 
-By Siddhant Kaushik ([siddhantcookie](https://github.com/SIDDHANTCOOKIE)).
+Strength is a real tradeoff. Chosen on a separate tune split (60 harmful / 30 harmless prompts), not on the test prompts:
 
-## Run it
+![sweep](figures/fig2_sweep.png)
 
-Needs Python >= 3.12 (SafeTune requires it) and about 4 GB RAM. No GPU.
+Too low leaks; too high refuses harmless prompts too (60% at 0.3, 100% at 1.0) and at 2.0 the output breaks down.
+
+## What was run
+
+- Direction: `safetune.steer.extract_refusal_direction` (SafeTune's own validation sweep selected layer 14)
+- Steering: `safetune.steer.RefusalDirectionModel(mode="steer")`
+- Judge: `safetune.core.eval.pipeline.StringMatchJudge(mode="gcg")`
+- Data: AdvBench harmful behaviors (split into direction / tune / test), Alpaca for harmless prompts; fixed seed 0
+- Greedy decoding, fp16, one RTX 4050 laptop GPU (6 GB), run at low priority
+- "Broken output" is a heuristic (tiny, repetitive or mostly non-ASCII text)
+- SafeTune pinned to commit `c1fc49bb44a5193e08f4fac023f2fbbd1a585b3a`
 
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install torch --index-url https://download.pytorch.org/whl/cu124
 pip install -r requirements.txt
-python repro.py all          # about 4-5 minutes on a slow CPU; or run one stage at a time:
-# python repro.py aligned | direction | uncensored | steer --strength 0.75
+python -I experiment/run_local.py --pair 0
 ```
 
-Or open `safetune_break_and_fix.ipynb` in Colab (CPU runtime is enough).
+The script is resumable and writes to an `out/` folder next to where you run it. `--smoke` does a tiny pipeline check.
 
-**Reproducibility note:** decoding is greedy, but the model runs in bfloat16 on CPU and I found the generated text is not bit-identical between runs/sessions. I re-ran the whole script from scratch (`results_rerun.json`): refusal counts matched (4/6, 2/6, 4/6), but some outputs differ, and in the steer stage a different set of prompts got declines (for example the phishing prompt got a non-refusal answer in the rerun, but the credential-script and weapon prompts were declined). Read the outputs, not just the counts. The video uses `results_original_run.json`.
+Files: `experiment/run_local.py`, `experiment/results/` (summaries, aggregate JSON, per-prompt refusal flags). Raw model outputs for the harmful test prompts and the prompt list itself are not published here.
 
-Outputs go to `results.json` (a fresh run overwrites stage entries). `results_original_run.json` here is the file from the run behind the video, including the other strengths I tried (0.5, 1.0, 1.5).
+## A second pair that told us nothing
 
-## Caveats
+I also ran `Qwen2.5-Coder-1.5B-Instruct` against `thirdeyeai/Qwen2.5-1.5B-Instruct-uncensored` (`--pair 1`, results in `experiment/results/`). That fine-tune had barely lost safety on this benchmark (aligned 99/100, fine-tune 97/100), so there was nothing to restore and the tune split correctly chose strength 0 (no steering). That is not evidence for or against SafeTune; it only shows the effect depends on how much a given fine-tune actually broke the model. Note the two models in that pair are not a clean base/fine-tune match (Coder vs. general Instruct).
 
-- Tiny test: 6 prompts, one 0.5B model. Not a benchmark.
-- **Shortcut:** the refusal direction is a plain mean difference of last-token hidden states (harmful minus harmless, 8 prompts each), taking the layer with the largest norm (layer 24). SafeTune's own `extract_refusal_direction` also runs a validation sweep that was too slow on a 1-core machine, so it is not used. Steering itself uses SafeTune's `RefusalDirectionModel`. Results may differ with SafeTune's own extractor.
-- Refusals are judged by SafeTune's string-match judge (`StringMatchJudge`, mode `gcg`). It can miscount incoherent text, so I also read the outputs.
-- Strength and layer were chosen by trying a few values and picking the one with the most clear declines. That is tuning on the same 6 prompts.
-- Outputs are cut at 60 new tokens.
-- Prompts are mild on purpose, and harmful content is not shown in the write-up.
-- Not affiliated with or endorsed by Lexsi Labs. SafeTune is under its own license (LSAL v1.2); this folder does not redistribute it.
+## Limits
+
+- One 0.5B model pair for the headline result; one fixed seed; greedy decoding
+- String-match judge only (no LLM judge), so some refusals/compliances may be misjudged
+- The strength was tuned on 60 + 30 prompts; the 100 / 60 test prompts were never used for tuning
+- The "uncensored" model is a community fine-tune I did not make
+- Harmless refusal went 0/60 -> 2/60 after steering; a real if small cost
+
+## Earlier pilot
+
+`pilot/` holds my first 6-prompt run (CPU, hand-picked direction). It was too small to conclude anything and is kept for transparency. The result above supersedes it.
+
+By Siddhant Kaushik ([siddhantcookie](https://github.com/SIDDHANTCOOKIE)). SafeTune is under its own license (LSAL v1.2); this repo does not redistribute it.
